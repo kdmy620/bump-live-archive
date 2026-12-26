@@ -224,3 +224,73 @@ export async function restoreArchiveToSupabase(
 
   return true;
 }
+
+export async function createSongInSupabase(
+  song: Omit<Song, 'id'>
+): Promise<Song | null> {
+  const newSong: Song = {
+    ...song,
+    id: `song-${Date.now()}`,
+  };
+
+  const { data, error } = await supabase
+    .from('songs')
+    .insert([newSong])
+    .select()
+    .single();
+
+  if (error) {
+    console.error('曲登録エラー:', error);
+    return null;
+  }
+
+  return data as Song;
+}
+
+export async function deleteSongInSupabase(songId: string): Promise<boolean> {
+  const { error } = await supabase.from('songs').delete().eq('id', songId);
+  if (error) {
+    console.error('曲削除エラー:', error);
+    return false;
+  }
+  return true;
+}
+
+export async function mergeDuplicateSongsInSupabase(
+  keepSongId: string,
+  duplicateSongIds: string[]
+): Promise<boolean> {
+  const targets = duplicateSongIds.filter((id) => id && id !== keepSongId);
+  if (targets.length === 0) return true;
+
+  const { error: entriesErr } = await supabase
+    .from('setlist_entries')
+    .update({ song_id: keepSongId })
+    .in('song_id', targets);
+
+  if (entriesErr) {
+    console.error('セトリ紐づけ付け替えエラー:', entriesErr);
+    return false;
+  }
+
+  const { error: relErr } = await supabase
+    .from('song_releases')
+    .update({ song_id: keepSongId })
+    .in('song_id', targets);
+
+  if (relErr) {
+    console.warn('収録作品紐づけ付け替え警告:', relErr);
+  }
+
+  const { error: delErr } = await supabase
+    .from('songs')
+    .delete()
+    .in('id', targets);
+
+  if (delErr) {
+    console.error('重複曲削除エラー:', delErr);
+    return false;
+  }
+
+  return true;
+}

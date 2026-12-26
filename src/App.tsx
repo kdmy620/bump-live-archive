@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import type { ArchiveDataset, LiveEvent, SetlistEntry, TabKey } from './types/archive';
+import type {
+  ArchiveDataset,
+  LiveEvent,
+  SetlistEntry,
+  Song,
+  TabKey,
+} from './types/archive';
 import { INITIAL_ARCHIVE_DATA } from './data/sampleData';
 import { calculateArchiveSummary } from './utils/stats';
 import { supabase } from './lib/supabase';
 import {
   createLiveInSupabase,
   createSetlistEntryInSupabase,
+  createSongInSupabase,
   deleteLiveInSupabase,
   deleteSetlistEntryInSupabase,
+  deleteSongInSupabase,
   fetchArchiveFromSupabase,
+  mergeDuplicateSongsInSupabase,
   reorderSetlistEntriesInSupabase,
   restoreArchiveToSupabase,
 } from './lib/archiveApi';
@@ -44,7 +53,7 @@ export function App() {
       const archive = await fetchArchiveFromSupabase();
       if (!archive) {
         setBannerError(
-          'Supabase から最新データを取得できませんでした。表示中のキャッシュ／初期データで継続しています。'
+          'Supabase から最新データを取得できませんでした。表示中のキャッシュ・初期データで継続しています。'
         );
         return;
       }
@@ -127,8 +136,8 @@ export function App() {
 
   const requireMutationReady = () => {
     if (!isOnline) {
-      setBannerError('オフライン中のため保存・削除できません。電波状況を確認してください。');
-      alert('オフライン中のため保存・削除できません。');
+      setBannerError('オフライン中のため保存・削除はできません。電波状況を確認してください。');
+      alert('オフライン中のため保存・削除はできません。');
       return false;
     }
     if (!session) {
@@ -301,6 +310,82 @@ export function App() {
     }
   };
 
+  const handleAddSong = async (song: Omit<Song, 'id'>) => {
+    if (!requireMutationReady()) return;
+    try {
+      const created = await createSongInSupabase({
+        ...song,
+        notes: song.notes ?? '',
+      });
+      if (!created) {
+        setBannerError('曲の保存に失敗しました。ログイン状態と権限を確認してください。');
+        alert('曲の保存に失敗しました。Consoleを確認してください。');
+        return;
+      }
+      setBannerError(null);
+      setDataset((prev) => ({
+        ...prev,
+        songs: [...prev.songs, created],
+      }));
+    } catch (err) {
+      const msg = getErrorMessage(err, '曲保存中に通信エラーが発生しました。');
+      setBannerError(msg);
+      alert(msg);
+    }
+  };
+
+  const handleDeleteSong = async (songId: string) => {
+    if (!requireMutationReady()) return;
+    try {
+      const ok = await deleteSongInSupabase(songId);
+      if (!ok) {
+        setBannerError('曲の削除に失敗しました。ログイン状態と権限を確認してください。');
+        alert('曲の削除に失敗しました。Consoleを確認してください。');
+        return;
+      }
+      setBannerError(null);
+      setDataset((prev) => ({
+        ...prev,
+        songs: prev.songs.filter((s) => s.id !== songId),
+      }));
+    } catch (err) {
+      const msg = getErrorMessage(err, '曲削除中に通信エラーが発生しました。');
+      setBannerError(msg);
+      alert(msg);
+    }
+  };
+
+  const handleMergeDuplicateSongs = async (
+    keepSongId: string,
+    duplicateSongIds: string[]
+  ) => {
+    if (!requireMutationReady()) return;
+    const targets = duplicateSongIds.filter((id) => id && id !== keepSongId);
+    if (targets.length === 0) return;
+
+    try {
+      const ok = await mergeDuplicateSongsInSupabase(keepSongId, targets);
+      if (!ok) {
+        setBannerError('重複曲の統合に失敗しました。ログイン状態と権限を確認してください。');
+        alert('重複曲の統合に失敗しました。Consoleを確認してください。');
+        return;
+      }
+      setBannerError(null);
+      const targetSet = new Set(targets);
+      setDataset((prev) => ({
+        ...prev,
+        songs: prev.songs.filter((s) => !targetSet.has(s.id)),
+        setlistEntries: prev.setlistEntries.map((e) =>
+          targetSet.has(e.song_id) ? { ...e, song_id: keepSongId } : e
+        ),
+      }));
+    } catch (err) {
+      const msg = getErrorMessage(err, '重複曲統合中に通信エラーが発生しました。');
+      setBannerError(msg);
+      alert(msg);
+    }
+  };
+
   const summary = useMemo(() => calculateArchiveSummary(dataset), [dataset]);
 
   const recentLives = useMemo(
@@ -401,7 +486,16 @@ export function App() {
             onReorderSetlist={handleReorderSetlist}
           />
         )}
-        {activeTab === 'songs' && <SongsView songStats={summary.songStats} />}
+        {activeTab === 'songs' && (
+          <SongsView
+            songStats={summary.songStats}
+            songs={dataset.songs}
+            setlistEntries={dataset.setlistEntries}
+            onAddSong={handleAddSong}
+            onDeleteSong={handleDeleteSong}
+            onMergeDuplicateSongs={handleMergeDuplicateSongs}
+          />
+        )}
         {activeTab === 'stats' && (
           <StatsView
             summary={summary}
